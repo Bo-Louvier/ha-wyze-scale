@@ -51,7 +51,13 @@ from .const import (
     UNIT_OPTION_LB,
     UNIT_OPTION_NONE,
 )
-from .users import UserProfile, fields_match, merge_import_name, reconcile
+from .users import (
+    UserProfile,
+    fields_match,
+    merge_import_name,
+    reconcile,
+    weight_edited,
+)
 from .wyze_ble import (
     Measurement,
     UserRecord,
@@ -537,7 +543,8 @@ class WyzeScaleCoordinator(DataUpdateCoordinator[ScaleData]):
         subentries = {
             uid: profile for uid, (_sid, profile) in self._subentry_profiles().items()
         }
-        plan = reconcile(scale_users, subentries, self._tombstones)
+        scale_records = {r.user_id_hex: r for r in records}
+        plan = reconcile(scale_users, subentries, self._tombstones, self._pushed)
         if plan.is_empty and not plan.tombstones_cleared:
             self._known_subentries = set(subentries)
             return
@@ -563,6 +570,14 @@ class WyzeScaleCoordinator(DataUpdateCoordinator[ScaleData]):
 
         for profile in plan.to_update:
             record = _record_from_profile(profile)
+            current = scale_records.get(profile.user_id)
+            if current is not None and not weight_edited(
+                self._pushed.get(profile.user_id), profile
+            ):
+                # Only other fields changed: keep the weight the scale
+                # learned from recent weigh-ins rather than reverting it
+                # to the (older) value entered in HA.
+                record.weight_raw = current.weight_raw
             await client.update_user(record)
             self._pushed[profile.user_id] = list(profile.scale_fields())
             self._merge_profile(record)

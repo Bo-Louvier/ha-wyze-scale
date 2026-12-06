@@ -18,6 +18,7 @@ from users import (  # noqa: E402
     lb_to_kg,
     merge_import_name,
     reconcile,
+    weight_edited,
 )
 
 
@@ -91,6 +92,56 @@ def test_weight_tolerance_absorbs_lb_rounding():
     assert reentered.matches_scale(stored)
     # A real change (0.5 kg) still registers.
     assert not stored.matches_scale(_p(uid, weight_kg=80.5))
+
+
+def test_scale_learned_weight_is_not_reverted():
+    uid = "cc" * 16
+    # HA pushed 80 kg; the scale has since learned 82.6 kg from weigh-ins.
+    sub = {uid: _p(uid, weight_kg=80.0)}
+    scale = {uid: _p(uid, weight_kg=82.6)}
+    pushed = {uid: list(sub[uid].scale_fields())}
+    plan = reconcile(scale, sub, tombstones=set(), pushed=pushed)
+    assert plan.is_empty
+
+
+def test_weight_edited_in_ha_is_pushed():
+    uid = "cc" * 16
+    # Last push was 80 kg; the person then changed it to 90 kg in HA.
+    pushed = {uid: list(_p(uid, weight_kg=80.0).scale_fields())}
+    sub = {uid: _p(uid, weight_kg=90.0)}
+    scale = {uid: _p(uid, weight_kg=82.6)}
+    plan = reconcile(scale, sub, tombstones=set(), pushed=pushed)
+    assert [u.user_id for u in plan.to_update] == [uid]
+
+
+def test_weight_difference_without_push_record_is_pushed():
+    uid = "cc" * 16
+    # Nothing recorded as pushed (e.g. state lost): fall back to pushing.
+    sub = {uid: _p(uid, weight_kg=80.0)}
+    scale = {uid: _p(uid, weight_kg=82.6)}
+    plan = reconcile(scale, sub, tombstones=set(), pushed={})
+    assert [u.user_id for u in plan.to_update] == [uid]
+
+
+def test_profile_change_still_updates_despite_learned_weight():
+    uid = "cc" * 16
+    pushed = {uid: list(_p(uid, age=40).scale_fields())}
+    sub = {uid: _p(uid, age=41)}
+    scale = {uid: _p(uid, age=40, weight_kg=82.6)}
+    plan = reconcile(scale, sub, tombstones=set(), pushed=pushed)
+    assert [u.user_id for u in plan.to_update] == [uid]
+
+
+def test_weight_edited_helper():
+    uid = "cc" * 16
+    profile = _p(uid, weight_kg=80.0)
+    assert weight_edited(None, profile)
+    assert weight_edited([], profile)
+    assert not weight_edited(list(profile.scale_fields()), profile)
+    # lb round-trip noise is not an edit
+    noisy = _p(uid, weight_kg=lb_to_kg(round(kg_to_lb(80.0), 1)))
+    assert not weight_edited(list(profile.scale_fields()), noisy)
+    assert weight_edited(list(profile.scale_fields()), _p(uid, weight_kg=80.5))
 
 
 def test_no_update_when_only_name_differs():

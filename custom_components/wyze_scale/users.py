@@ -101,6 +101,19 @@ def fields_match(a, b) -> bool:
     return a[:-1] == b[:-1] and abs(a[-1] - b[-1]) <= WEIGHT_MATCH_TOLERANCE
 
 
+def weight_edited(pushed, desired: "UserProfile") -> bool:
+    """Whether the HA-side weight changed since it was last pushed.
+
+    ``pushed`` is the scale_fields sequence last written to the scale for
+    this user (empty/None if nothing was ever pushed, which counts as
+    edited so the profile gets pushed once).
+    """
+    pushed = list(pushed or ())
+    if not pushed:
+        return True
+    return abs(pushed[-1] - desired.scale_fields()[-1]) > WEIGHT_MATCH_TOLERANCE
+
+
 def default_name(user_id: str) -> str:
     """Human-ish label for an imported user with no name yet."""
     return f"Scale user {user_id[:6].upper()}"
@@ -161,6 +174,7 @@ def reconcile(
     scale_users: dict[str, UserProfile],
     subentries: dict[str, UserProfile],
     tombstones: set[str],
+    pushed: dict[str, Any] | None = None,
 ) -> ReconcilePlan:
     """Diff scale users against HA subentries.
 
@@ -169,10 +183,21 @@ def reconcile(
         subentries: desired profiles from HA config subentries, by user_id.
         tombstones: user_ids the person deleted in HA that may still be on
             the scale.
+        pushed: scale_fields last written to the scale, by user_id. Used to
+            tell an HA-side weight edit from the scale's own weight drift.
 
     A tombstoned id takes priority over import: a user the person removed is
     deleted from the scale rather than re-imported.
+
+    The scale rewrites a user's stored weight after every weigh-in it
+    attributes to them, and matches the next offline weigh-in against that
+    value. A weight that differs only because the scale learned it is
+    therefore not drift to correct: pushing the stale HA weight back makes
+    the scale stop recognising the person once their real weight is far
+    enough from what was typed in. The weight is only pushed when it was
+    actually edited in HA since the last push.
     """
+    pushed = pushed or {}
     to_import: list[UserProfile] = []
     to_create: list[UserProfile] = []
     to_update: list[UserProfile] = []
@@ -195,7 +220,11 @@ def reconcile(
         if scale_profile is None:
             to_create.append(desired)
         elif not desired.matches_scale(scale_profile):
-            to_update.append(desired)
+            profile_differs = (
+                desired.scale_fields()[:-1] != scale_profile.scale_fields()[:-1]
+            )
+            if profile_differs or weight_edited(pushed.get(user_id), desired):
+                to_update.append(desired)
 
     return ReconcilePlan(
         to_import=to_import,
