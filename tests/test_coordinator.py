@@ -98,6 +98,7 @@ class FakeClient:
     fail_connect: bool = False
     fail_set_unit: bool = False
     instances: list["FakeClient"] = []
+    updated: list[UserRecord] = []
 
     def __init__(self, on_live_weight=None, **kwargs: Any) -> None:
         self.on_live_weight = on_live_weight
@@ -113,6 +114,7 @@ class FakeClient:
         cls.fail_connect = False
         cls.fail_set_unit = False
         cls.instances = []
+        cls.updated = []
 
     @classmethod
     def all_calls(cls) -> list[tuple]:
@@ -139,6 +141,7 @@ class FakeClient:
 
     async def update_user(self, record: UserRecord) -> None:
         self.calls.append(("update_user", record.user_id.hex()))
+        FakeClient.updated.append(record)
 
     async def delete_user(self, user_id: bytes) -> None:
         self.calls.append(("delete_user", user_id.hex()))
@@ -326,6 +329,51 @@ async def test_user_created_and_updated_on_scale(
     calls = fake_client.all_calls()
     assert ("update_user", user_id) in calls
     assert ("select_user", user_id) not in calls
+
+
+async def test_scale_learned_weight_not_reverted(
+    hass: HomeAssistant, fake_client, loaded_entry: MockConfigEntry
+) -> None:
+    """The weight the scale learns from weigh-ins isn't overwritten by HA's."""
+    user_id = await _add_user_via_flow(hass, loaded_entry)  # pushed at 70 kg
+
+    # The scale has since rewritten the stored weight from a weigh-in.
+    fake_client.users = [
+        make_user_record(user_id=user_id, weight_raw=7260, sex=0, age=30, height=170)
+    ]
+    fake_client.instances.clear()
+    fake_client.updated.clear()
+    await loaded_entry.runtime_data.async_poll_now()
+    await hass.async_block_till_done()
+    assert ("update_user", user_id) not in fake_client.all_calls()
+
+    # Editing another field pushes the profile but keeps the learned weight.
+    subentry = next(iter(loaded_entry.subentries.values()))
+    result = await hass.config_entries.subentries.async_init(
+        (loaded_entry.entry_id, SUBENTRY_TYPE_USER),
+        context={"source": "reconfigure", "subentry_id": subentry.subentry_id},
+    )
+    await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {**USER_FORM_INPUT, "age": 31}
+    )
+    await hass.async_block_till_done()
+    assert [(r.age, r.weight_raw) for r in fake_client.updated] == [(31, 7260)]
+
+    # Editing the weight itself in HA is pushed as entered.
+    fake_client.users = [
+        make_user_record(user_id=user_id, weight_raw=7260, sex=0, age=31, height=170)
+    ]
+    fake_client.updated.clear()
+    subentry = next(iter(loaded_entry.subentries.values()))
+    result = await hass.config_entries.subentries.async_init(
+        (loaded_entry.entry_id, SUBENTRY_TYPE_USER),
+        context={"source": "reconfigure", "subentry_id": subentry.subentry_id},
+    )
+    await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {**USER_FORM_INPUT, "age": 31, "weight_kg": 75}
+    )
+    await hass.async_block_till_done()
+    assert [(r.age, r.weight_raw) for r in fake_client.updated] == [(31, 7500)]
 
 
 async def test_user_deleted_from_scale_after_subentry_removed(
