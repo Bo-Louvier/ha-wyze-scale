@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from bleak.backends.device import BLEDevice
@@ -32,7 +33,7 @@ from custom_components.wyze_scale.wyze_ble.protocol import (
     UNIT_KG,
 )
 
-from conftest import SCALE_ADDRESS, SCALE_UNIQUE_ID
+from conftest import SCALE_ADDRESS, SCALE_UNIQUE_ID, make_service_info
 
 USER_ID = "aa" * 16
 OTHER_USER_ID = "bb" * 16
@@ -402,3 +403,99 @@ async def test_live_weight_recording_and_dedup(
     assert user.last is not None
     assert user.last.source == "live"
     assert user.last.weight_kg == 70.0
+
+
+class FakeAdvertising:
+    """Drives _async_check_activity with idle or fast advertising."""
+
+    def __init__(self, coordinator) -> None:
+        self.coordinator = coordinator
+        self.time = 100.0
+
+    def last_service_info(self, *_args: Any, **_kwargs: Any):
+        return make_service_info(name="WL_SC2", time=self.time)
+
+    def idle(self, seconds: int) -> None:
+        """A new advertisement every ~2.5 s (sampled every second)."""
+        for second in range(seconds):
+            if second % 3 == 0:
+                self.time += 2.5
+            self.coordinator._async_check_activity(None)  # noqa: SLF001
+
+    def burst(self, seconds: int) -> None:
+        """A new advertisement at every sample."""
+        for _ in range(seconds):
+            self.time += 0.3
+            self.coordinator._async_check_activity(None)  # noqa: SLF001
+
+
+@pytest.fixture
+def advertising(loaded_entry: MockConfigEntry):
+    coordinator = loaded_entry.runtime_data
+    fake = FakeAdvertising(coordinator)
+    with (
+        patch(
+            "homeassistant.components.bluetooth.async_last_service_info",
+            side_effect=fake.last_service_info,
+        ),
+        patch.object(
+            coordinator, "_async_sync_after_weigh_in", new_callable=AsyncMock
+        ) as sync,
+    ):
+        fake.sync = sync
+        yield fake
+
+
+async def test_weigh_in_detected_from_advertising_rate(
+    hass: HomeAssistant, advertising: FakeAdvertising
+) -> None:
+    """Sync once a long burst ends; brief wake-ups and the cooldown don't."""
+    advertising.idle(30)
+    for seconds in (8, 20):  # the scale waking up on its own
+        advertising.burst(seconds)
+        advertising.idle(10)
+    advertising.burst(40)  # someone on the scale: no sync yet
+    await hass.async_block_till_done(wait_background_tasks=True)
+    advertising.sync.assert_not_called()
+
+    advertising.idle(10)  # stepped off
+    await hass.async_block_till_done(wait_background_tasks=True)
+    advertising.sync.assert_called_once()
+
+    advertising.burst(40)  # another weigh-in within the cooldown
+    advertising.idle(10)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    advertising.sync.assert_called_once()
+
+
+async def test_burst_after_a_sync_is_ignored(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, advertising: FakeAdvertising
+) -> None:
+    """The Scale S advertises fast after any disconnect; that isn't a weigh-in."""
+    coordinator = loaded_entry.runtime_data
+    coordinator._last_session_end = time.monotonic()  # noqa: SLF001
+    advertising.burst(50)
+    advertising.idle(10)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    advertising.sync.assert_not_called()
+
+    coordinator._last_session_end = time.monotonic() - 600  # noqa: SLF001
+    advertising.burst(50)
+    advertising.idle(10)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    advertising.sync.assert_called_once()
+
+
+async def test_weigh_in_sync_retries_once(
+    hass: HomeAssistant, fake_client, loaded_entry: MockConfigEntry
+) -> None:
+    """A failed sync after a weigh-in is retried once, a successful one isn't."""
+    coordinator = loaded_entry.runtime_data
+    with patch("custom_components.wyze_scale.coordinator.ACTIVITY_RETRY_DELAY", 0):
+        fake_client.fail_connect = True
+        await coordinator._async_sync_after_weigh_in()  # noqa: SLF001
+        assert fake_client.all_calls().count(("connect",)) == 2
+
+        fake_client.reset()
+        await coordinator._async_sync_after_weigh_in()  # noqa: SLF001
+        assert fake_client.all_calls().count(("connect",)) == 1

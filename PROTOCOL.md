@@ -2,7 +2,8 @@
 
 This document describes the Bluetooth Low Energy protocol used by the Wyze
 Scale X (advertised name `WL_SC3`), as reverse-engineered from observed
-behavior. It is sufficient to implement a client in any language.
+behavior. The Wyze Scale S (advertised name `WL_SC2`) uses the same
+protocol; see [Scale S](#scale-s). It is sufficient to implement a client in any language.
 
 The protocol is layered:
 
@@ -23,13 +24,41 @@ All multi-byte integers are **little-endian** unless stated otherwise.
 
 The scale advertises:
 
-- **Local name:** `WL_SC3`
+- **Local name:** `WL_SC3` (Scale X), `WL_SC2` (Scale S)
 - **Advertised service UUID:** `0000fd7b-0000-1000-8000-00805f9b34fb`
 - **Manufacturer data:** a single entry with company ID `0x0870`, whose
   payload begins with the bytes `07 02`.
 
 Scanning for the service UUID `0000FD7B` is the most reliable discovery
 filter.
+
+#### Scale S
+
+The Scale S advertises the same service UUID and company ID with local name
+`WL_SC2`. One observed manufacturer data payload was
+`07 01 d0 3f 27 6b 71 75 00 01`: bytes 2-7 are the scale's MAC address, which
+suggests the second byte is a model ID (`01` Scale S, `02` Scale X), but that
+is unconfirmed. On hardware, the key exchange, SYNC_TIME, user list, user
+select/update, live weight (`0x08`) and history (`0x09`) messages all behave
+as documented below.
+
+Advertising behavior observed on a Scale S (via an ESPHome proxy and BlueZ):
+
+- It advertises **continuously** with identical data, about every 2.5 s when
+  idle, so a wake-up never shows up as a new or changed advertisement.
+- While someone is on it, it advertises about **10x faster** (~0.3 s apart)
+  for 45-51 s. It also wakes up briefly on its own (3-17 s of fast
+  advertising), and advertises fast for ~50 s after **any** client
+  disconnects.
+- With no client connected, it matches the weigh-in to a stored user by
+  approximate weight, measures body composition and stores a history
+  record. If no user is close enough it shows weight only and stores
+  nothing.
+- If a client connects after the person steps on and stays connected, no
+  final (`measure_state` 2) live frame arrives and nothing is stored, so
+  the reading is lost. A user selected **before** stepping on does get a
+  final live frame. Connecting right after a weigh-in occasionally fails
+  (no reply to SYNC_TIME, then a disconnect); the record stays stored.
 
 ### GATT service and characteristic
 

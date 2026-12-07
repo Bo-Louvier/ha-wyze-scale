@@ -5,6 +5,8 @@ from __future__ import annotations
 DOMAIN = "wyze_scale"
 
 CONF_ADDRESS = "address"
+# Product model ("Scale X", "Scale S"), learned from the advertised name.
+CONF_MODEL = "model"
 
 # Config subentry type: one per scale user.
 SUBENTRY_TYPE_USER = "user"
@@ -40,6 +42,25 @@ DEFAULT_ADVERTISEMENT_TRIGGER = True
 DEFAULT_SYNC_COOLDOWN = 120
 MIN_SYNC_COOLDOWN = 30
 MAX_SYNC_COOLDOWN = 86400
+
+# Weigh-in detection from the advertising rate. Some scales (the Scale S)
+# advertise identical data all the time, so HA never reports them waking
+# up; they advertise ~10x faster while in use (~0.3 s vs ~2.5 s apart).
+# HA's last advertisement time is sampled every ACTIVITY_SAMPLE_INTERVAL
+# seconds: a fresh advertisement at all of the last ACTIVITY_WINDOW samples
+# starts a burst, at most ACTIVITY_IDLE_FRESH of them ends it.
+ACTIVITY_SAMPLE_INTERVAL = 1
+ACTIVITY_WINDOW = 5
+ACTIVITY_IDLE_FRESH = 2
+# A weigh-in keeps the Scale S advertising fast for 45-51 s; it also wakes
+# up on its own for 3-17 s. Shorter bursts are not weigh-ins.
+ACTIVITY_MIN_BURST_SAMPLES = 30
+# Any disconnect (including ours after a sync) makes the Scale S advertise
+# fast for ~50 s. Bursts starting this soon after a sync are ignored.
+ACTIVITY_POST_SYNC_GRACE = 30
+# The Scale S sometimes drops the first connection after a weigh-in; the
+# reading stays stored until acknowledged, so retry once after this delay.
+ACTIVITY_RETRY_DELAY = 60
 
 # Periodic fallback sync (seconds); guarantees cached history is drained
 # even if no wake-up can be detected from advertisements. 0 = disabled.

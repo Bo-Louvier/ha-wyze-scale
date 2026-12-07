@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -27,15 +28,23 @@ from types import MappingProxyType
 from homeassistant.components import bluetooth
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    ACTIVITY_IDLE_FRESH,
+    ACTIVITY_MIN_BURST_SAMPLES,
+    ACTIVITY_POST_SYNC_GRACE,
+    ACTIVITY_RETRY_DELAY,
+    ACTIVITY_SAMPLE_INTERVAL,
+    ACTIVITY_WINDOW,
     CONF_ADDRESS,
     CONF_ADVERTISEMENT_TRIGGER,
     CONF_DISPLAY_UNIT,
     CONF_FALLBACK_INTERVAL,
+    CONF_MODEL,
     CONF_SYNC_COOLDOWN,
     DEFAULT_ADVERTISEMENT_TRIGGER,
     DEFAULT_FALLBACK_INTERVAL,
@@ -254,6 +263,14 @@ class WyzeScaleCoordinator(DataUpdateCoordinator[ScaleData]):
         self._last_sync_attempt: float = 0.0
         self._last_live: float | None = None
         self._cancel_bluetooth: Callable[[], None] | None = None
+        self._last_session_end: float | None = None
+        # Advertising-rate weigh-in detection (see _async_check_activity).
+        self._cancel_activity: Callable[[], None] | None = None
+        self._activity_last_seen: float | None = None
+        self._activity_samples: deque[bool] = deque(maxlen=ACTIVITY_WINDOW)
+        self._activity_burst = False
+        self._activity_burst_samples = 0
+        self._activity_burst_after_sync = False
         self._manual_poll = False
         # User-management reconciliation state (persisted).
         self._tombstones: set[str] = set()  # user_ids deleted in HA
@@ -266,6 +283,11 @@ class WyzeScaleCoordinator(DataUpdateCoordinator[ScaleData]):
     @property
     def address(self) -> str:
         return self._address
+
+    @property
+    def model(self) -> str:
+        """Product model; the Scale X unless another model was detected."""
+        return self.config_entry.data.get(CONF_MODEL, "Scale X")
 
     def _subentry_profiles(self) -> dict[str, tuple[str, UserProfile]]:
         """Desired users from config subentries: user_id -> (subentry_id, profile)."""
@@ -315,6 +337,11 @@ class WyzeScaleCoordinator(DataUpdateCoordinator[ScaleData]):
             bluetooth.BluetoothCallbackMatcher(address=self._address),
             bluetooth.BluetoothScanningMode.PASSIVE,
         )
+        self._cancel_activity = async_track_time_interval(
+            self.hass,
+            self._async_check_activity,
+            timedelta(seconds=ACTIVITY_SAMPLE_INTERVAL),
+        )
 
         # If there's pending user-management work (a delete, an added or
         # edited profile not yet on the scale), sync soon to push it.
@@ -348,6 +375,9 @@ class WyzeScaleCoordinator(DataUpdateCoordinator[ScaleData]):
         if self._cancel_bluetooth is not None:
             self._cancel_bluetooth()
             self._cancel_bluetooth = None
+        if self._cancel_activity is not None:
+            self._cancel_activity()
+            self._cancel_activity = None
         await super().async_shutdown()
 
     # ------------------------------------------------------------------
@@ -369,25 +399,98 @@ class WyzeScaleCoordinator(DataUpdateCoordinator[ScaleData]):
         sync trigger, rate-limited by the configured cooldown to bound how
         often we power up the scale's radio with a connection.
         """
-        if not self.config_entry.options.get(
-            CONF_ADVERTISEMENT_TRIGGER, DEFAULT_ADVERTISEMENT_TRIGGER
-        ):
+        if not self._async_claim_auto_sync():
             return
-        if self._sync_lock.locked():
-            return
-        cooldown = self.config_entry.options.get(
-            CONF_SYNC_COOLDOWN, DEFAULT_SYNC_COOLDOWN
-        )
-        now = time.monotonic()
-        if self._last_sync_attempt and now - self._last_sync_attempt < cooldown:
-            return
-        self._last_sync_attempt = now
         _LOGGER.debug(
             "Advertisement event from %s (RSSI %s); starting sync",
             service_info.address,
             service_info.rssi,
         )
         self.hass.async_create_task(self.async_request_refresh())
+
+    @callback
+    def _async_claim_auto_sync(self) -> bool:
+        """Whether an automatic sync may start now (option, lock, cooldown)."""
+        if not self.config_entry.options.get(
+            CONF_ADVERTISEMENT_TRIGGER, DEFAULT_ADVERTISEMENT_TRIGGER
+        ):
+            return False
+        if self._sync_lock.locked():
+            return False
+        cooldown = self.config_entry.options.get(
+            CONF_SYNC_COOLDOWN, DEFAULT_SYNC_COOLDOWN
+        )
+        now = time.monotonic()
+        if self._last_sync_attempt and now - self._last_sync_attempt < cooldown:
+            return False
+        self._last_sync_attempt = now
+        return True
+
+    @callback
+    def _async_check_activity(self, _now: datetime) -> None:
+        """Sync after a weigh-in, detected from the advertising rate.
+
+        A scale that advertises identical data all the time (the Scale S)
+        never triggers _async_handle_advertisement after its first sighting,
+        but HA still records each advertisement's time, and the scale
+        advertises much faster while in use. The sync starts when that burst
+        ends: connecting during a weigh-in loses the reading, while a scale
+        left alone stores it for the history drain.
+        """
+        info = bluetooth.async_last_service_info(
+            self.hass, self._address, connectable=False
+        )
+        fresh = info is not None and info.time != self._activity_last_seen
+        if fresh:
+            self._activity_last_seen = info.time
+        self._activity_samples.append(fresh)
+        if len(self._activity_samples) < ACTIVITY_WINDOW:
+            return
+        if not self._activity_burst:
+            if all(self._activity_samples):
+                self._activity_burst = True
+                self._activity_burst_samples = 0
+                self._activity_burst_after_sync = (
+                    self._last_session_end is not None
+                    and time.monotonic() - self._last_session_end
+                    < ACTIVITY_POST_SYNC_GRACE
+                )
+            return
+        self._activity_burst_samples += 1
+        if sum(self._activity_samples) > ACTIVITY_IDLE_FRESH:
+            return
+        self._activity_burst = False
+        if (
+            self._activity_burst_after_sync
+            or self._activity_burst_samples < ACTIVITY_MIN_BURST_SAMPLES
+        ):
+            _LOGGER.debug(
+                "Advertising burst from %s (%d s) is not a weigh-in",
+                self._address,
+                self._activity_burst_samples,
+            )
+            return
+        if not self._async_claim_auto_sync():
+            return
+        _LOGGER.debug(
+            "Weigh-in on %s finished (%d s burst); starting sync",
+            self._address,
+            self._activity_burst_samples,
+        )
+        # A background task, so an unload cancels a pending retry instead of
+        # waiting for it.
+        self.config_entry.async_create_background_task(
+            self.hass, self._async_sync_after_weigh_in(), "wyze_scale weigh-in sync"
+        )
+
+    async def _async_sync_after_weigh_in(self) -> None:
+        """Sync after a weigh-in, retrying once if the scale drops it."""
+        await self.async_refresh()
+        if self.last_update_success:
+            return
+        _LOGGER.debug("Weigh-in sync failed; retrying in %ss", ACTIVITY_RETRY_DELAY)
+        await asyncio.sleep(ACTIVITY_RETRY_DELAY)
+        await self.async_refresh()
 
     async def async_poll_now(self) -> None:
         """User-requested sync (Poll now button); bypasses the cooldown."""
@@ -494,6 +597,7 @@ class WyzeScaleCoordinator(DataUpdateCoordinator[ScaleData]):
             ) from err
         finally:
             await client.disconnect()
+            self._last_session_end = time.monotonic()
             # Don't clobber a freshly-reloaded coordinator's store: if we're
             # being torn down (e.g. an import or options change triggered a
             # reload), the new coordinator owns the state now.

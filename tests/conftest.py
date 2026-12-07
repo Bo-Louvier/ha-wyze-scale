@@ -25,6 +25,7 @@ def make_service_info(
     address: str = SCALE_ADDRESS,
     name: str | None = LOCAL_NAME,
     connectable: bool = True,
+    time: float = 0.0,
 ) -> BluetoothServiceInfoBleak:
     """Build a BluetoothServiceInfoBleak advertisement for the scale."""
     device = BLEDevice(address, name, None)
@@ -38,7 +39,7 @@ def make_service_info(
         platform_data=(),
     )
     return BluetoothServiceInfoBleak.from_device_and_advertisement_data(
-        device, advertisement, "local", 0.0, connectable
+        device, advertisement, "local", time, connectable
     )
 
 
