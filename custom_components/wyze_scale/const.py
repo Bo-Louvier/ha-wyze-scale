@@ -5,6 +5,8 @@ from __future__ import annotations
 DOMAIN = "wyze_scale"
 
 CONF_ADDRESS = "address"
+# Product model ("Scale X", "Scale S"), learned from the advertised name.
+CONF_MODEL = "model"
 
 # Config subentry type: one per scale user.
 SUBENTRY_TYPE_USER = "user"

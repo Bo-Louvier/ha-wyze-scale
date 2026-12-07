@@ -16,6 +16,8 @@ SERVICE_UUID = "0000fd7b-0000-1000-8000-00805f9b34fb"
 CHAR_UUID = "00000001-0000-1000-8000-00805f9b34fb"
 LOCAL_NAME = "WL_SC3"
 MANUFACTURER_ID = 0x0870
+# Advertised local name -> product model. All models speak this protocol.
+MODELS = {"WL_SC2": "Scale S", "WL_SC3": "Scale X"}
 
 _DH_BASE = 5
 _DH_MODULUS = 0xFFFFFFC5

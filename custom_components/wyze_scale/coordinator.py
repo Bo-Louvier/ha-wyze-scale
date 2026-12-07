@@ -36,6 +36,7 @@ from .const import (
     CONF_ADVERTISEMENT_TRIGGER,
     CONF_DISPLAY_UNIT,
     CONF_FALLBACK_INTERVAL,
+    CONF_MODEL,
     CONF_SYNC_COOLDOWN,
     DEFAULT_ADVERTISEMENT_TRIGGER,
     DEFAULT_FALLBACK_INTERVAL,
@@ -266,6 +267,11 @@ class WyzeScaleCoordinator(DataUpdateCoordinator[ScaleData]):
     @property
     def address(self) -> str:
         return self._address
+
+    @property
+    def model(self) -> str:
+        """Product model; the Scale X unless another model was detected."""
+        return self.config_entry.data.get(CONF_MODEL, "Scale X")
 
     def _subentry_profiles(self) -> dict[str, tuple[str, UserProfile]]:
         """Desired users from config subentries: user_id -> (subentry_id, profile)."""

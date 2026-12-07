@@ -221,7 +221,7 @@ def scale_device_info(coordinator: WyzeScaleCoordinator) -> DeviceInfo:
         identifiers={(DOMAIN, coordinator.address)},
         connections={(CONNECTION_BLUETOOTH, coordinator.address)},
         manufacturer="Wyze",
-        model="Scale X",
+        model=coordinator.model,
         name="Wyze Scale",
     )
 
@@ -367,7 +367,7 @@ class WyzeScaleUserSensor(WyzeScaleBaseEntity, SensorEntity):
             identifiers={(DOMAIN, f"{coordinator.address}-{self._user_id}")},
             via_device=(DOMAIN, coordinator.address),
             manufacturer="Wyze",
-            model="Scale X user",
+            model=f"{coordinator.model} user",
             name=subentry.title,
         )
 

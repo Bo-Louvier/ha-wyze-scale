@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from homeassistant.components import bluetooth
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 
-from .const import CONF_ADDRESS, DOMAIN
+from .const import CONF_ADDRESS, CONF_MODEL, DOMAIN
 from .coordinator import WyzeScaleCoordinator
+from .wyze_ble import MODELS
 
 PLATFORMS: list[Platform] = [Platform.BUTTON, Platform.SENSOR]
 
@@ -22,6 +24,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: WyzeScaleConfigEntry) ->
     storage and syncs are triggered by advertisements or the Poll now button.
     Scale users are managed as config subentries (see config_flow).
     """
+    # Record which model this is (re-checked on every setup, so a
+    # reconfigure onto a different scale is picked up). Done before the
+    # update listener is added, so it doesn't trigger a reload.
+    service_info = bluetooth.async_last_service_info(
+        hass, entry.data[CONF_ADDRESS], connectable=False
+    )
+    model = MODELS.get(service_info.name) if service_info else None
+    if model and model != entry.data.get(CONF_MODEL):
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, CONF_MODEL: model}
+        )
+
     # The coordinator registers its own async_shutdown on entry unload
     # (it receives config_entry in its constructor).
     coordinator = WyzeScaleCoordinator(hass, entry)

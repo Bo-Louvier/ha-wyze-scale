@@ -9,8 +9,8 @@
 > identification purposes and do not imply any affiliation with, or
 > authorization, sponsorship, or endorsement by, Wyze.
 
-A custom Home Assistant integration for the **Wyze Scale X** smart scale via
-Bluetooth Low Energy.
+A custom Home Assistant integration for the **Wyze Scale X** and **Wyze Scale S**
+smart scales via Bluetooth Low Energy.
 
 Fully local - no cloud, no Wyze account, and no Wyze app required. Weigh-ins
 land in Home Assistant automatically, including measurements taken while
@@ -137,7 +137,8 @@ actions:
 - **Home Assistant** with Bluetooth set up - either:
   - a Bluetooth adapter on the HA host (built-in or USB), **or**
   - an [ESPHome Bluetooth proxy](https://esphome.io/components/bluetooth_proxy.html) within range of the scale
-- A **Wyze Scale X** (the model that advertises as `WL_SC3`)
+- A **Wyze Scale X** (advertises as `WL_SC3`) or **Wyze Scale S** (advertises
+  as `WL_SC2`); both use the same protocol
 
 The scale does **not** need to be set up in the Wyze app first - user
 profiles can be created directly from Home Assistant.

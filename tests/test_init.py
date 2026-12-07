@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.wyze_scale.const import CONF_MODEL, DOMAIN
 from custom_components.wyze_scale.coordinator import WyzeScaleCoordinator
 from custom_components.wyze_scale.diagnostics import (
     async_get_config_entry_diagnostics,
 )
 
-from conftest import SCALE_ADDRESS
+from conftest import SCALE_ADDRESS, make_service_info
 
 
 async def test_setup_and_unload(
@@ -62,3 +66,25 @@ async def test_diagnostics_redacts_identity(
     assert "scale_data" in coordinator_data
     assert "tombstones" in coordinator_data
     assert "pushed_profiles" in coordinator_data
+
+
+async def test_model_detected_at_setup(
+    hass: HomeAssistant, enable_bluetooth: None, mock_entry: MockConfigEntry
+) -> None:
+    """The advertised name sets the model; without it the Scale X is assumed."""
+    mock_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_entry.entry_id)
+    await hass.async_block_till_done()
+    device = dr.async_get(hass).async_get_device({(DOMAIN, SCALE_ADDRESS)})
+    assert CONF_MODEL not in mock_entry.data
+    assert device.model == "Scale X"
+
+    with patch(
+        "homeassistant.components.bluetooth.async_last_service_info",
+        return_value=make_service_info(name="WL_SC2"),
+    ):
+        assert await hass.config_entries.async_reload(mock_entry.entry_id)
+        await hass.async_block_till_done()
+    device = dr.async_get(hass).async_get_device({(DOMAIN, SCALE_ADDRESS)})
+    assert mock_entry.data[CONF_MODEL] == "Scale S"
+    assert device.model == "Scale S"
