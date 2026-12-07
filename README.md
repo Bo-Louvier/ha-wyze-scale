@@ -201,7 +201,11 @@ schedule.
    advertisements - this costs the scale nothing.
 2. When the scale appears (or reappears after being out of range), the
    integration **connects briefly**, collects any stored measurements and
-   the live weigh-in, and **disconnects**.
+   the live weigh-in, and **disconnects**. The Scale S advertises all the
+   time, so for it the trigger is its advertising speeding up while someone
+   is on it, and the sync starts once that ends: the scale measures and
+   stores the weigh-in by itself, which only works if a user's approximate
+   weight is close enough for the scale to match them.
 3. As a safety net, a **periodic catch-up sync** (default every 6 hours,
    configurable, 0 to disable) collects anything the advertisement trigger
    missed. If the scale can't be reached, it just tries again next time.
